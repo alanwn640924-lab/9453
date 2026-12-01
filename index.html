@@ -4218,7 +4218,17 @@
 
 
           let existingStatuses = {};
+          // 【12/01 v1201a】基本任務匯入不再清掉藍色機動任務：先把本週已放好的機動任務（source 'dynamic'，例如課長指定的每日固定回報）
+          // 整筆記下來（含完成狀態與紀錄），清空後跟基本任務一起依時間排回去；休假日照舊整天清空（機動任務休假日不呈現）。
+          // 一天超過 10 格時優先保留機動任務，排不進去的基本任務在最後跳提醒（原本是默默不見）。
+          let keptDynamic = {}, basicOverflow = [];
           targetDailyTasks.filter(t => t.weekId === weekId && (window.currentConfigEmpId === 'dept' ? true : t.empId === window.currentConfigEmpId)).forEach(t => {
+              if (t.title && t.source === 'dynamic') {
+                  const copy = {};
+                  Object.keys(t).forEach(k => { if (!['id', 'empId', 'weekId', 'dayId', 'index'].includes(k)) copy[k] = t[k]; });
+                  copy.startTime = window.parseTaskTime(t.time).startTime;
+                  (keptDynamic[t.dayId] = keptDynamic[t.dayId] || []).push(copy);
+              }
               if (t.title) existingStatuses[`${t.dayId}_${t.title}`] = { status: t.status, log: t.log };
               t.title = ''; t.time = window.currentConfigEmpId === 'dept' ? window.generateSequentialTimes(window.SHIFT_HOURS.dept, 10)[t.index - 1] : ''; t.status = 'pending'; t.log = ''; t.source = 'basic';
           });
@@ -4274,14 +4284,21 @@
 
               if (!isOffDay) {
                   tList.sort((a,b) => window.getSortableTime(a.startTime, currentShift) - window.getSortableTime(b.startTime, currentShift));
+                  // 【12/01 v1201a】這一天保留下來的機動任務先占位，基本任務排進剩下的格子，再一起依時間排序
+                  const keep = (keptDynamic[day.id] || []).slice(0, 10);
+                  const room = 10 - keep.length;
+                  if (tList.length > room) basicOverflow.push(`${day.display}：${tList.slice(room).map(t => t.title).join('、')}`);
+                  const dayList = tList.slice(0, room).concat(keep).sort((a,b) => window.getSortableTime(a.startTime, currentShift) - window.getSortableTime(b.startTime, currentShift));
                   for(let i=1; i<=10; i++) {
                      let tid = window.currentConfigEmpId === 'dept' ? `dept_${weekId}_${day.id}_${i}` : `emp_${window.currentConfigEmpId}_${weekId}_${day.id}_${i}`;
                      let existingTask = targetDailyTasks.find(t => t.id === tid);
                      if (existingTask) {
-                         if (tList[i-1]) {
-                             Object.assign(existingTask, tList[i-1]);
-                             let cache = existingStatuses[`${day.id}_${tList[i-1].title}`];
-                             if (cache) { existingTask.status = cache.status; existingTask.log = cache.log; }
+                         if (dayList[i-1]) {
+                             Object.assign(existingTask, dayList[i-1]);
+                             if (dayList[i-1].source !== 'dynamic') {
+                                 let cache = existingStatuses[`${day.id}_${dayList[i-1].title}`];
+                                 if (cache) { existingTask.status = cache.status; existingTask.log = cache.log; }
+                             }
                          } else {
                              existingTask.title = ''; existingTask.time = window.currentConfigEmpId === 'dept' ? window.generateSequentialTimes(window.SHIFT_HOURS.dept, 10)[i-1] : ''; existingTask.source = 'basic'; existingTask.status = 'pending'; existingTask.log = '';
                          }
@@ -4289,7 +4306,9 @@
                   }
               }
           });
+          if (basicOverflow.length) alert(`⚠️ 以下日期超過 10 格（已優先保留藍色機動任務），這些基本任務沒有排進去，請合併或調整：\n\n${basicOverflow.join('\n')}`);
       } else {
+          let dynOverflow = [];
           cycle.forEach(day => {
               let newTasksForDay = [];
               tasksData.forEach(task => {
@@ -4331,6 +4350,14 @@
                   }
                   newTasksForDay.forEach(nt => combinedTasks.push({ title: nt.title, time: nt.time, type: nt.type, source: 'dynamic', status: 'pending', log: '', startTime: nt.startTime }));
                   combinedTasks.sort((a,b) => window.getSortableTime(a.startTime, currentShift) - window.getSortableTime(b.startTime, currentShift));
+                  // 【12/01 v1201a】超過 10 格時優先保留藍色機動任務（原本依時間把最晚的默默擠掉，沒排時間的機動回報會先不見），放不下的基本任務跳提醒
+                  if (combinedTasks.length > 10) {
+                      const dyn = combinedTasks.filter(x => x.source === 'dynamic'), bas = combinedTasks.filter(x => x.source !== 'dynamic');
+                      const keepDyn = dyn.slice(0, 10), keepBas = bas.slice(0, 10 - keepDyn.length);
+                      const dropped = combinedTasks.filter(x => !keepDyn.includes(x) && !keepBas.includes(x));
+                      dynOverflow.push(`${day.display}：${dropped.map(x => x.title).join('、')}`);
+                      combinedTasks = keepBas.concat(keepDyn).sort((a,b) => window.getSortableTime(a.startTime, currentShift) - window.getSortableTime(b.startTime, currentShift));
+                  }
 
                   for(let i=1; i<=10; i++) {
                       let t = targetDailyTasks.find(x => x.id === (window.currentConfigEmpId === 'dept' ? `dept_${weekId}_${day.id}_${i}` : `emp_${window.currentConfigEmpId}_${weekId}_${day.id}_${i}`));
@@ -4341,6 +4368,7 @@
                   }
               }
           });
+          if (dynOverflow.length) alert(`⚠️ 以下日期超過 10 格（已優先保留藍色機動任務），這些任務沒有排進去，請合併或調整：\n\n${dynOverflow.join('\n')}`);
       }
 
       window.saveData(); alert(`套用成功！共更新 ${tasksData.filter(t=>t.title && t.enabled).length} 個項目。`); window.closeTaskConfigModal();
