@@ -1342,6 +1342,12 @@
         if (startHour >= 12 && hh >= 0 && hh <= 11) hh += 24;
         return hh * 60 + mm;
     };
+    // 【12/01 v1201b】當天格子排序用：沒有指定時數的藍色機動任務（課長指定的每日固定回報，時間欄寫「每日」）固定排在最前面；
+    // 其他照原本的時間排序。用在：匯入基本任務、機動任務設定、刪除後重排（同分時維持原本格子順序）
+    window.dayOrderKey = function(t, shift) {
+        if (t && t.source === 'dynamic' && (!t.startTime || t.startTime === '99:99')) return -1;
+        return window.getSortableTime(t ? t.startTime : '', shift);
+    };
 
     // --- 頁面互動 ---
     window.jumpToListAndHighlight = function(empId, taskIndex, dateStr) { window.highlightTaskIndex = taskIndex; window.location.hash = `#/emp-list/${empId}/${dateStr}`; };
@@ -1370,7 +1376,7 @@
                 if (t && t.title) remainingTasks.push({ title: t.title, time: t.time, type: t.type, source: t.source, status: t.status, log: t.log, startTime: window.parseTaskTime(t.time).startTime });
             }
             let currentShift = window.EMPLOYEES.find(e => e.id === empId)?.shift || 'day';
-            remainingTasks.sort((a, b) => window.getSortableTime(a.startTime, currentShift) - window.getSortableTime(b.startTime, currentShift));
+            remainingTasks.sort((a, b) => window.dayOrderKey(a, currentShift) - window.dayOrderKey(b, currentShift));
             for (let i = 1; i <= 10; i++) {
                 let t = window.empDailyTasks.find(x => x.id === `emp_${empId}_${weekId}_${dayId}_${i}`);
                 if (t) {
@@ -4288,7 +4294,7 @@
                   const keep = (keptDynamic[day.id] || []).slice(0, 10);
                   const room = 10 - keep.length;
                   if (tList.length > room) basicOverflow.push(`${day.display}：${tList.slice(room).map(t => t.title).join('、')}`);
-                  const dayList = tList.slice(0, room).concat(keep).sort((a,b) => window.getSortableTime(a.startTime, currentShift) - window.getSortableTime(b.startTime, currentShift));
+                  const dayList = tList.slice(0, room).concat(keep).sort((a,b) => window.dayOrderKey(a, currentShift) - window.dayOrderKey(b, currentShift));
                   for(let i=1; i<=10; i++) {
                      let tid = window.currentConfigEmpId === 'dept' ? `dept_${weekId}_${day.id}_${i}` : `emp_${window.currentConfigEmpId}_${weekId}_${day.id}_${i}`;
                      let existingTask = targetDailyTasks.find(t => t.id === tid);
@@ -4349,14 +4355,14 @@
                       if (t && t.title) combinedTasks.push({ title: t.title, time: t.time, type: t.type, source: t.source || 'basic', status: t.status, log: t.log, startTime: window.parseTaskTime(t.time).startTime });
                   }
                   newTasksForDay.forEach(nt => combinedTasks.push({ title: nt.title, time: nt.time, type: nt.type, source: 'dynamic', status: 'pending', log: '', startTime: nt.startTime }));
-                  combinedTasks.sort((a,b) => window.getSortableTime(a.startTime, currentShift) - window.getSortableTime(b.startTime, currentShift));
+                  combinedTasks.sort((a,b) => window.dayOrderKey(a, currentShift) - window.dayOrderKey(b, currentShift));
                   // 【12/01 v1201a】超過 10 格時優先保留藍色機動任務（原本依時間把最晚的默默擠掉，沒排時間的機動回報會先不見），放不下的基本任務跳提醒
                   if (combinedTasks.length > 10) {
                       const dyn = combinedTasks.filter(x => x.source === 'dynamic'), bas = combinedTasks.filter(x => x.source !== 'dynamic');
                       const keepDyn = dyn.slice(0, 10), keepBas = bas.slice(0, 10 - keepDyn.length);
                       const dropped = combinedTasks.filter(x => !keepDyn.includes(x) && !keepBas.includes(x));
                       dynOverflow.push(`${day.display}：${dropped.map(x => x.title).join('、')}`);
-                      combinedTasks = keepBas.concat(keepDyn).sort((a,b) => window.getSortableTime(a.startTime, currentShift) - window.getSortableTime(b.startTime, currentShift));
+                      combinedTasks = keepBas.concat(keepDyn).sort((a,b) => window.dayOrderKey(a, currentShift) - window.dayOrderKey(b, currentShift));
                   }
 
                   for(let i=1; i<=10; i++) {
