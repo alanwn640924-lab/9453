@@ -1424,7 +1424,7 @@
     // 依「本機實際資料」決定要寫哪些分片：不能只用 EMPLOYEES 清單，
     // 否則離職人員或舊資料的任務會找不到對應分片而被靜默丟掉
     window.getEmpShardMap = function() {
-        const arr = window.empDailyTasks || [];
+        const arr = window.archiveLiveOnly ? window.archiveLiveOnly(window.empDailyTasks || [], 'emp') : (window.empDailyTasks || []);   // 【封存】讀進來的舊月份不寫回線上
         const map = {};
         (window.EMPLOYEES || []).forEach(e => { map[window.getEmpShardId(e.id)] = []; }); // 先建空分片，人員被清空時才能把雲端那份也清成空的
         arr.forEach(t => {
@@ -1964,6 +1964,7 @@
             snap.forEach(doc => {
                 const key = doc.id;
                 const data = doc.data();
+                if (window.archiveNoteServerTime) window.archiveNoteServerTime(data);   // 【封存】記下雲端最後存檔時間
                 if (window.isEmpShardId(key)) {
                     shardFound = true;
                     window.__empShardCache[key] = Array.isArray(data.value) ? data.value : [];
@@ -2331,11 +2332,13 @@
             snap.docChanges().forEach(change => {
                 const key = change.doc.id;
                 const data = change.doc.data();
+                if (window.archiveNoteServerTime) window.archiveNoteServerTime(data);   // 【封存】記下雲端最後存檔時間
                 // 個人任務分片：更新快取後重組成完整陣列。
                 // 只有變動的那一份分片會進來，其他人的資料從快取取得，不必重新下載。
                 if (window.isEmpShardId(key)) {
-                    if (data._v) window.cloudKeyVersions[key] = data._v;
-                    if (data._v && data._v === window.cloudLocalVersion) return; // 自己剛推的，不用重載
+                    const ownArchive = !!(data._v && window.__arc && window.__arc.ownVersions[data._v]);   // 【封存】本機剛搬完，版本與快取已自行更新
+                    if (data._v && !ownArchive) window.cloudKeyVersions[key] = data._v;
+                    if (ownArchive || (data._v && data._v === window.cloudLocalVersion)) return; // 自己剛推的，不用重載
                     window.__empShardCache = window.__empShardCache || {};
                     window.__empShardCache[key] = Array.isArray(data.value) ? data.value : [];
                     const merged = [];
@@ -2345,8 +2348,9 @@
                     return;
                 }
                 if (!window.CLOUD_SYNC_KEYS.includes(key)) return;
-                if (data._v) window.cloudKeyVersions[key] = data._v;
-                if (data._v && data._v === window.cloudLocalVersion) return; // 是自己剛存的這一批，不用重載
+                const ownArchiveP = !!(data._v && window.__arc && window.__arc.ownVersions[data._v]);   // 【封存】本機剛搬完，版本已自行更新
+                if (data._v && !ownArchiveP) window.cloudKeyVersions[key] = data._v;
+                if (ownArchiveP || (data._v && data._v === window.cloudLocalVersion)) return; // 是自己剛存的這一批，不用重載
                 if (data.value !== undefined) {
                     localStorage.setItem(key, typeof data.value === 'string' ? data.value : JSON.stringify(data.value));
                     changed = true;
@@ -2422,8 +2426,8 @@
       window.pruneGrowableData();
       try {
           localStorage.setItem('office_tasks_db', JSON.stringify(window.allTasks));
-          localStorage.setItem('office_dept_tasks', JSON.stringify(window.deptDailyTasks));
-          localStorage.setItem('office_emp_daily_tasks', JSON.stringify(window.empDailyTasks));
+          localStorage.setItem('office_dept_tasks', JSON.stringify(window.archiveLiveOnly(window.deptDailyTasks, 'dept')));
+          localStorage.setItem('office_emp_daily_tasks', JSON.stringify(window.archiveLiveOnly(window.empDailyTasks, 'emp')));
           localStorage.setItem('office_emp_off_days', JSON.stringify(window.empOffDays));
           localStorage.setItem('office_job_analysis_db', JSON.stringify(window.importedJobAnalysis));
           localStorage.setItem('office_shift_handover', JSON.stringify(window.shiftHandoverData));
@@ -2431,8 +2435,8 @@
           alert("⚠️ 系統儲存空間已滿！系統已自動清空「歷史檔案」以解除死機狀態並確保排程正常運作！");
           window.importedJobAnalysis = []; localStorage.removeItem('office_job_analysis_db');
           localStorage.setItem('office_tasks_db', JSON.stringify(window.allTasks));
-          localStorage.setItem('office_dept_tasks', JSON.stringify(window.deptDailyTasks));
-          localStorage.setItem('office_emp_daily_tasks', JSON.stringify(window.empDailyTasks));
+          localStorage.setItem('office_dept_tasks', JSON.stringify(window.archiveLiveOnly(window.deptDailyTasks, 'dept')));
+          localStorage.setItem('office_emp_daily_tasks', JSON.stringify(window.archiveLiveOnly(window.empDailyTasks, 'emp')));
       }
       window.cloudPushAll();
     };
@@ -2489,6 +2493,7 @@
         window.allTasks.forEach(scrubData); window.deptDailyTasks.forEach(scrubData); window.empDailyTasks.forEach(scrubData);
         if (hasDirtyData) window.saveData();
 
+        if (window.archiveOverlay) window.archiveOverlay();   // 【封存】已讀進來的舊月份放回記憶體（只在記憶體）
         window.initWeekData(); window.renderSystemLibrary();
       } catch(e) {
           console.error('Init Data Error: ', e);
@@ -2502,6 +2507,7 @@
       const deptTimes = window.generateSequentialTimes(window.SHIFT_HOURS.dept, 10);
       let hasChanges = false;
       cycle.forEach(day => {
+        if (window.archiveSkipDay && window.archiveSkipDay(day.id)) return;   // 【封存】已封存的月份不再產生空白格
         for(let i=1; i<=10; i++) {
           if (!window.deptDailyTasks.find(t => t.id === `dept_${weekId}_${day.id}_${i}`)) {
             window.deptDailyTasks.push({ id: `dept_${weekId}_${day.id}_${i}`, weekId, dayId: day.id, index: i, title: '', time: deptTimes[i-1], log: '', status: 'pending', source: 'basic' });
@@ -2511,6 +2517,7 @@
       });
       window.EMPLOYEES.forEach(emp => {
         cycle.forEach(day => {
+          if (window.archiveSkipDay && window.archiveSkipDay(day.id)) return;   // 【封存】已封存的月份不再產生空白格
           for(let i=1; i<=10; i++) {
             if (!window.empDailyTasks.find(t => t.id === `emp_${emp.id}_${weekId}_${day.id}_${i}`)) {
               window.empDailyTasks.push({ id: `emp_${emp.id}_${weekId}_${day.id}_${i}`, empId: emp.id, weekId, dayId: day.id, index: i, title: '', time: '', log: '', status: 'pending', source: 'basic' });
@@ -6941,6 +6948,8 @@ window.DocxGen = (function () {
         const stats = [];
         for (let m = 1; m <= 12; m++) {
             const prefix = `${year}-${String(m).padStart(2, '0')}`;
+            const arcStat = window.archiveStatFor ? window.archiveStatFor(empId, prefix) : null;   // 【封存】已封存、還沒讀進來的月份：用封存目錄的統計
+            if (arcStat) { stats.push({ month: m, total: arcStat.total, done: arcStat.done, pct: arcStat.total === 0 ? null : Math.round((arcStat.done / arcStat.total) * 100) }); continue; }
             const tasks = (window.empDailyTasks || []).filter(t => t.empId === empId && t.dayId && t.dayId.indexOf(prefix) === 0 && t.title);
             const done = tasks.filter(t => t.status === 'completed').length;
             const total = tasks.length;
@@ -7222,6 +7231,643 @@ window.DocxGen = (function () {
         }, { passive: true });
     };
 
+    // ============================================================
+    // 【每月自動封存】2026/12/15 新增（office_v180_1215a）
+    // 為什麼：每個人的工作紀錄在雲端是一份文件（上限 1MB），紀錄一直累積，資料最多的人從零算約 8～9 個月就會撐滿；
+    //        每台電腦、手機開機也都要下載全部歷史，人數變多後會越來越慢、裝不下。
+    // 作法：線上只留「上個月＋這個月＋之後」；更早的月份搬到封存區
+    //        officeData/zz_archive/months/<emp__人員__年月 或 dept__年月>，要看那個月時才讀進來（只放記憶體，不寫回本機）。
+    //        封存區在 officeData 底下另一層（zz_archive 這份文件本身不存在），開機下載和即時監聽都不會抓到它。
+    //        封存目錄 zz_archive/meta/index 記著哪些月份已封存，以及每人每月的完成統計（績效頁不必下載明細）。
+    // 安全原則：
+    //  1. 每一份文件的「寫進封存＋從線上移除」在同一個 Firestore 交易完成：要嘛全部成功、要嘛完全沒動。
+    //  2. 只搬「有內容」的紀錄；空白格直接丟掉（它們本來就會被自動清理）。
+    //  3. 封存的紀錄若被修改（含刪除），存檔時自動轉回線上（標記 _arcEdit），下一次封存再帶著修改搬回去。
+    //  4. 雲端開關 zz_archive/meta/config 的 enabled 為 true 才會自動搬；沒有開關就只讀不搬（同仁看不出差別）。
+    //  5. 「今天」取本機時間與雲端最後存檔時間的較早者：電腦時間設錯也不會多搬。
+    //  6. 搬之前先確認有寫入權限、再存一份雲端備份快照；搬的時候暫停本機存檔，避免兩邊交錯。
+    //  7. 已封存的日子，畫面格子跟以前一樣（首頁補滿 10 格；個人頁照舊由自動清理拿掉空白格），但空白格不寫回線上。
+    //  8. 刪除封存紀錄（個人的空白格會被自動清理拿掉）時，線上留一筆看不到的「刪除記號」（_arcDel），下次封存把封存那筆也刪掉。
+    // ============================================================
+    window.ARCHIVE_PARENT_DOC = 'zz_archive';
+    window.__arc = {
+        meta: { config: null, index: null, loaded: false, loadedAt: 0 },
+        store: { emp: {}, dept: {} },   // 已讀進來（或剛搬走）的封存紀錄：id → 物件
+        snap: {},                        // 讀進來當下的內容（'emp|id' → JSON），用來判斷有沒有被修改
+        set: new WeakSet(),              // 哪些物件目前是「封存紀錄」（存檔時不寫回線上）
+        loadedMonths: {}, loadingMonths: {},
+        ownVersions: {},                 // 本機做封存時寫出的版本號（即時監聽收到時不必重載）
+        tombstones: { emp: {}, dept: {} },   // 已封存的紀錄被刪除後留下的「刪除記號」（存上雲端，下次封存時把封存那筆也刪掉）
+        knownArchivedBefore: '',         // 雲端文件上看過的最新封存分界日（別台電腦做了新的封存就會變）
+        running: null, pushing: 0, pushIdleWaiters: [],
+        metaSettled: false, lastRun: null, bootDone: false
+    };
+    window.__arc.metaReady = new Promise(r => { window.__arc._metaReadyResolve = r; });
+    window.archiveCol = function(sub) { return window.cloudCollectionRef.doc(window.ARCHIVE_PARENT_DOC).collection(sub); };
+    window.archiveDocId = function(kind, empId, month) { return kind === 'dept' ? `dept__${month}` : `emp__${empId}__${month}`; };
+    window.archiveAddMonths = function(ym, n) {
+        const y = parseInt(String(ym).slice(0, 4), 10), m = parseInt(String(ym).slice(5, 7), 10);
+        const d = new Date(y, m - 1 + n, 1);
+        return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+    };
+    window.archiveMonthsBetween = function(lo, hi) {
+        const out = []; let m = String(lo).slice(0, 7); const end = String(hi).slice(0, 7);
+        for (let guard = 0; m <= end && guard < 240; guard++) { out.push(m); m = window.archiveAddMonths(m, 1); }
+        return out;
+    };
+    window.archiveDateStr = function(d) { return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
+    window.archiveKeepMonths = function() {
+        const k = parseInt((window.__arc.meta.config || {}).keepMonths, 10);
+        return isNaN(k) ? 1 : Math.max(1, Math.min(12, k));
+    };
+    // 線上保留的第一天（例：今天 12/15、保留 1 個月 → 11/01；這天以前的月份才封存）
+    window.archiveCutoffDay = function(todayStr) { return window.archiveAddMonths(String(todayStr).slice(0, 7), -window.archiveKeepMonths()) + '-01'; };
+    window.archiveHasContent = function(t) { return !!t && (String(t.title || '').trim() !== '' || String(t.log || '').trim() !== ''); };
+    window.archiveIsArchivedMonth = function(m) { const idx = window.__arc.meta.index; return !!(idx && idx.months && idx.months[m]); };
+    // 這一天是不是在「已封存的月份」裡
+    window.archiveIsOldDay = function(dayId) {
+        const idx = window.__arc.meta.index;
+        if (!dayId || !idx || !idx.months || !idx.months[String(dayId).slice(0, 7)]) return false;
+        return String(dayId) < window.archiveCutoffDay(window.getTodayString());
+    };
+    // 比對內容用：欄位順序排好（雲端回傳的欄位順序可能跟本機不同），不看 _arcEdit
+    window.archiveCanon = function(r) {
+        const norm = v => Array.isArray(v) ? v.map(norm) : (v && typeof v === 'object') ? Object.keys(v).sort().reduce((o, k) => { o[k] = norm(v[k]); return o; }, {}) : v;
+        const o = Object.assign({}, r); delete o._arcEdit;
+        return JSON.stringify(norm(o));
+    };
+    // 開機下載、即時監聽都會經過這裡：記下雲端最後存檔時間；發現別台電腦做了新的封存，就重讀封存目錄
+    window.archiveNoteServerTime = function(data) {
+        if (!data) return;
+        const ts = data._updatedAt;
+        if (ts && typeof ts.toDate === 'function') {
+            const d = ts.toDate();
+            if (!isNaN(d) && (!window.__serverMaxUpdatedAt || d > window.__serverMaxUpdatedAt)) window.__serverMaxUpdatedAt = d;
+        }
+        const A = window.__arc;
+        if (typeof data._archivedBefore === 'string' && data._archivedBefore > A.knownArchivedBefore) {
+            A.knownArchivedBefore = data._archivedBefore;
+            if (A.meta.loaded && !A.running) setTimeout(() => window.archiveRefreshMeta(), 0);
+        }
+    };
+    window.archiveSafeToday = function() {
+        const srv = window.__serverMaxUpdatedAt;
+        if (!srv) return null;   // 不知道雲端的時間就不搬
+        const s = window.archiveDateStr(srv), local = window.getTodayString();
+        return local < s ? local : s;
+    };
+
+    // 純計算（不碰雲端）：把一份線上資料分成「留在線上」與「各月份封存內容」
+    // existing：{ '2026-10': [該月已封存的紀錄] }；回傳 keep、months（合併後的各月內容）、stat
+    window.archivePlan = function(live, existing, cutoff) {
+        const keep = [], months = {}, pos = {};
+        const stat = { kept: 0, moved: 0, dropped: 0, deleted: 0 };
+        Object.keys(existing || {}).forEach(m => { months[m] = (existing[m] || []).slice(); });
+        const posOf = m => {
+            if (!pos[m]) { pos[m] = new Map(); months[m] = months[m] || []; months[m].forEach((r, i) => { if (r && r.id) pos[m].set(r.id, i); }); }
+            return pos[m];
+        };
+        (live || []).forEach(r => {
+            if (!r || !r.dayId || !(String(r.dayId) < cutoff)) { keep.push(r); stat.kept++; return; }
+            const m = String(r.dayId).slice(0, 7), p = posOf(m);
+            if (!window.archiveHasContent(r)) {
+                // 空白格：如果是「封存紀錄被清空」（刪除）就把封存裡那筆也拿掉；系統自動產生的空白格直接丟掉，不碰封存
+                if (r._arcEdit && p.has(r.id)) { months[m][p.get(r.id)] = null; p.delete(r.id); stat.deleted++; }
+                else stat.dropped++;
+                return;
+            }
+            const clean = Object.assign({}, r); delete clean._arcEdit;
+            if (p.has(r.id)) months[m][p.get(r.id)] = clean; else { p.set(r.id, months[m].length); months[m].push(clean); }
+            stat.moved++;
+        });
+        Object.keys(months).forEach(m => { months[m] = months[m].filter(Boolean); });
+        return { keep, months, stat };
+    };
+    // 每月統計（跟績效頁 getEmpMonthlyStats 的算法一樣：有標題才算、完成＝completed）
+    window.archiveStats = function(arr) {
+        const a = arr || [];
+        return { n: a.length, total: a.filter(t => t && t.title).length, done: a.filter(t => t && t.title && t.status === 'completed').length };
+    };
+    window.archiveStatFor = function(empId, month) {
+        const A = window.__arc, idx = A.meta.index;
+        if (!idx || !idx.months || !idx.months[month] || A.loadedMonths[month]) return null;
+        const e = idx.months[month].emp && idx.months[month].emp[empId];
+        return e ? { total: e.total || 0, done: e.done || 0 } : null;
+    };
+
+    // 存檔前用：拿掉「沒被改過的封存紀錄」與已封存日子的空白格；被改過的轉回線上
+    window.archiveLiveOnly = function(arr, kind) {
+        const A = window.__arc;
+        if (!Array.isArray(arr)) return arr;
+        const months = A.meta.index && A.meta.index.months;
+        const cutoff = months ? window.archiveCutoffDay(window.getTodayString()) : '';
+        const isOld = t => !!(months && t.dayId && String(t.dayId) < cutoff && months[String(t.dayId).slice(0, 7)]);
+        let any = false;
+        for (let i = 0; i < arr.length; i++) { const t = arr[i]; if (t && (A.set.has(t) || isOld(t))) { any = true; break; } }
+        const res = !any ? arr : arr.filter(t => {
+            if (!t) return true;
+            if (A.set.has(t)) {
+                if (JSON.stringify(t) === A.snap[kind + '|' + t.id]) return false;
+                A.set.delete(t); t._arcEdit = 1;   // 被修改過：轉回線上保存，下次封存再帶著修改搬回去
+                console.log(`[封存] ${t.id} 被修改，已轉回線上保存。`);
+                return true;
+            }
+            if (isOld(t)) {
+                if (window.archiveHasContent(t)) { if (!t._arcEdit) t._arcEdit = 1; return true; }   // 在舊日子補登的：存上去，下次封存再搬
+                return !!t._arcEdit;   // 空白格只有「刪除封存紀錄」才需要存（讓封存那筆也刪掉）
+            }
+            return true;
+        });
+        // 刪除記號一起存（同一格後來又填了內容，刪除記號就作廢）
+        const tombs = A.tombstones[kind], tids = Object.keys(tombs);
+        if (!tids.length) return res;
+        const same = new Map(); arr.forEach(t => { if (t && t.id && tombs[t.id]) same.set(t.id, t); });
+        const add = [];
+        tids.forEach(id => {
+            const m = same.get(id);
+            if (m && window.archiveHasContent(m)) { delete tombs[id]; return; }
+            if (m && m._arcEdit) return;   // 記憶體裡那筆會自己帶著刪除存上去
+            add.push(tombs[id]);
+        });
+        return add.length ? res.concat(add) : res;
+    };
+    // 自動清理（14 天前的空白格）會把「被清成空白的封存紀錄」拿掉：這時留一個刪除記號，刪除才會傳到封存區
+    (function() {
+        const orig = window.pruneGrowableData;
+        window.pruneGrowableData = function() {
+            const A = window.__arc, watch = [];
+            window.archiveTakeTombstones('emp', 'empDailyTasks');   // 刪除記號本身是空白格，先收好，免得被清掉
+            (window.empDailyTasks || []).forEach(t => {
+                // 只看「封存紀錄本身被清空」或「已轉回線上的封存紀錄被清空」；系統自動產生的空白格不算（不會誤刪封存）
+                if (t && t.id && !t._arcDel && !window.archiveHasContent(t) && (A.set.has(t) || t._arcEdit)) watch.push(t);
+            });
+            const out = orig.apply(this, arguments);
+            if (watch.length) {
+                const still = new Set(window.empDailyTasks || []);
+                watch.forEach(t => {
+                    if (still.has(t)) return;
+                    A.tombstones.emp[t.id] = Object.assign({}, t, { title: '', log: '', _arcEdit: 1, _arcDel: 1 });
+                    delete A.store.emp[t.id]; delete A.snap['emp|' + t.id];
+                    console.log(`[封存] ${t.id} 已刪除，留下刪除記號（下次封存時一起刪掉）。`);
+                });
+            }
+            return out;
+        };
+    })();
+    // 刪除記號不顯示在畫面上：從記憶體拿出來另外記著（存檔時再一起存）
+    window.archiveTakeTombstones = function(kind, key) {
+        const A = window.__arc;
+        if (!Array.isArray(window[key]) || !window[key].some(t => t && t._arcDel)) return;
+        window[key] = window[key].filter(t => {
+            if (!(t && t._arcDel)) return true;
+            A.tombstones[kind][t.id] = t; delete A.store[kind][t.id];
+            return false;
+        });
+    };
+    // 重新載入資料時，刪除記號以載入的內容為準（雲端已處理掉的就不再留著，避免一直重複存上去）
+    (function() {
+        const orig = window.initData;
+        window.initData = function() {
+            window.__arc.tombstones = { emp: {}, dept: {} };
+            return orig.apply(this, arguments);
+        };
+    })();
+    // 資料重新載入後：把已讀進來的封存紀錄放回記憶體（線上已有同一筆被修改過的版本時，以線上為準）
+    window.archiveOverlay = function() {
+        const A = window.__arc;
+        [['emp', 'empDailyTasks'], ['dept', 'deptDailyTasks']].forEach(([kind, key]) => {
+            if (!Array.isArray(window[key])) return;
+            window.archiveTakeTombstones(kind, key);
+            const arr = window[key], st = A.store[kind];
+            const ids = Object.keys(st); if (!ids.length) return;
+            const pos = new Map(); arr.forEach((t, i) => { if (t && t.id) pos.set(t.id, i); });
+            const add = [];
+            ids.forEach(id => {
+                const r = st[id];
+                if (A.tombstones[kind][id]) { delete st[id]; return; }   // 已刪除
+                if (pos.has(id)) {
+                    const liveObj = arr[pos.get(id)];
+                    if (liveObj === r) return;
+                    if (!window.archiveHasContent(liveObj) && !liveObj._arcEdit && window.archiveHasContent(r)) {
+                        // 舊月份還沒讀進來前就產生的空白格（或還沒更新的舊網頁存上去的空白格）：換成封存裡的紀錄
+                        arr[pos.get(id)] = r;
+                        if (!A.set.has(r)) { A.set.add(r); A.snap[kind + '|' + id] = JSON.stringify(r); }
+                        return;
+                    }
+                    st[id] = liveObj;
+                    return;
+                }
+                if (!A.set.has(r)) { A.set.add(r); A.snap[kind + '|' + id] = JSON.stringify(r); }
+                add.push(r);
+            });
+            if (!add.length) return;
+            // 排列順序跟以前一樣：舊的在前、新的在後；個人紀錄依人員排在一起（報表、會議記錄列出來的順序不變）
+            const mon = t => String(t.dayId || '').slice(0, 7);
+            add.sort((a, b) => (mon(a) < mon(b) ? -1 : mon(a) > mon(b) ? 1 : 0));
+            if (kind === 'dept') { window[key] = add.concat(arr); return; }
+            const byEmp = new Map();
+            add.forEach(r => { const k = r.empId || ''; if (!byEmp.has(k)) byEmp.set(k, []); byEmp.get(k).push(r); });
+            const out = [];
+            arr.forEach(t => {
+                const k = (t && t.empId) || '';
+                if (byEmp.has(k)) { byEmp.get(k).forEach(r => out.push(r)); byEmp.delete(k); }
+                out.push(t);
+            });
+            const rest = []; byEmp.forEach(list => list.forEach(r => rest.push(r)));
+            window[key] = rest.length ? rest.concat(out) : out;
+        });
+    };
+    // 已封存的月份還沒讀進來之前，先不產生空白格（等讀進來再補，才不會蓋住舊資料）
+    window.archiveSkipDay = function(dayId) {
+        return window.archiveIsOldDay(dayId) && !window.__arc.loadedMonths[String(dayId).slice(0, 7)];
+    };
+    // 整週都是已封存的日子時，補畫面用的空白格不必存檔（不寫雲端）；
+    // 但照舊執行自動清理（跟以前一樣：個人 14 天前的空白格會被清掉，畫面只顯示有內容的格子）
+    (function() {
+        const orig = window.initWeekData;
+        window.initWeekData = function() {
+            let allOld = false;
+            try { allOld = window.getCycleDays(window.currentWeekOffset).every(d => window.archiveIsOldDay(d.id)); } catch (e) {}
+            if (!allOld) return orig.apply(this, arguments);
+            const realSave = window.saveData, A = window.__arc;
+            let needSave = false;
+            window.saveData = function() {
+                const n = Object.keys(A.tombstones.emp).length;
+                try { window.pruneGrowableData(); } catch (e) {}
+                if (Object.keys(A.tombstones.emp).length !== n) needSave = true;   // 有新的刪除記號才需要真的存
+            };
+            try { return orig.apply(this, arguments); } finally { window.saveData = realSave; if (needSave) realSave(); }
+        };
+    })();
+
+    // ---- 讀取封存 ----
+    window.archiveLoadMeta = async function() {
+        const A = window.__arc;
+        try {
+            const [c, i] = await Promise.all([window.archiveCol('meta').doc('config').get(), window.archiveCol('meta').doc('index').get()]);
+            A.meta.config = c.exists ? c.data() : null;
+            A.meta.index = i.exists ? i.data() : null;
+            A.meta.loaded = true; A.meta.loadedAt = Date.now();
+            return true;
+        } catch (e) { console.warn('[封存] 讀取封存目錄失敗（不影響一般使用，只是看不到已封存的舊月份）：', e); return false; }
+    };
+    // 重讀封存目錄；有新封存的月份就重畫（畫面需要的舊月份會自動去讀）
+    window.archiveRefreshMeta = function() {
+        const A = window.__arc;
+        if (A.metaRefreshing || A.running) return;
+        A.metaRefreshing = true;
+        const keysOf = () => JSON.stringify(Object.keys((A.meta.index && A.meta.index.months) || {}).sort());
+        const before = keysOf();
+        window.archiveLoadMeta().then(() => { if (keysOf() !== before) window.routeDispatcher(); })
+            .catch(() => {}).finally(() => { A.metaRefreshing = false; });
+    };
+    window.archiveLoadMonth = function(month) {
+        const A = window.__arc;
+        if (A.loadedMonths[month]) return Promise.resolve();
+        if (A.loadingMonths[month]) return A.loadingMonths[month];
+        const info = (A.meta.index && A.meta.index.months && A.meta.index.months[month]) || {};
+        const ids = Object.keys(info.emp || {}).map(e => window.archiveDocId('emp', e, month));
+        if (info.dept) ids.push(window.archiveDocId('dept', null, month));
+        const p = Promise.all(ids.map(id => window.archiveCol('months').doc(id).get())).then(snaps => {
+            snaps.forEach(s => {
+                if (!s.exists) return;
+                const d = s.data(), kind = d.kind === 'dept' ? 'dept' : 'emp';
+                (Array.isArray(d.value) ? d.value : []).forEach(r => {
+                    if (!r || !r.id || A.store[kind][r.id] || A.tombstones[kind][r.id]) return;   // 已經有（剛搬走的、或被修改過的版本）或已刪除就不放
+                    A.store[kind][r.id] = r; A.snap[kind + '|' + r.id] = JSON.stringify(r); A.set.add(r);
+                });
+            });
+            A.loadedMonths[month] = true;
+        }).finally(() => { delete A.loadingMonths[month]; });
+        A.loadingMonths[month] = p;
+        return p;
+    };
+    window.archiveEnsureMonths = function(months) {
+        const need = Array.from(new Set(months || [])).filter(m => window.archiveIsArchivedMonth(m) && !window.__arc.loadedMonths[m]);
+        if (!need.length || !window.cloudReady) return Promise.resolve(false);
+        return Promise.all(need.map(m => window.archiveLoadMonth(m))).then(() => { window.archiveOverlay(); return true; });
+    };
+    // 目前畫面需要哪些月份
+    window.archiveMonthsForView = function() {
+        const hash = window.location.hash || '#/';
+        const out = [];
+        if (hash.startsWith('#/task/')) { const mm = /(\d{4}-\d{2}-\d{2})_\d+$/.exec(hash); if (mm) out.push(mm[1].slice(0, 7)); }
+        else if (hash.startsWith('#/emp-list/')) { const d = hash.split('/')[3]; if (/^\d{4}-\d{2}-\d{2}$/.test(d || '')) out.push(...window.archiveMonthsBetween(window.shiftDayId(d, -1), window.shiftDayId(d, 1))); }
+        else if (hash === '#/quality') { const q = window.qualityState || {}; if (q.year && q.month) out.push(`${q.year}-${String(q.month).padStart(2, '0')}`); }
+        else if (hash === '#/performance') {
+            // 績效頁平常用封存目錄的統計；但舊月份若有「還沒搬回封存的修改／刪除」，目錄統計還沒算到，那幾個月改讀明細
+            const A = window.__arc, mon = t => (t && t.dayId) ? String(t.dayId).slice(0, 7) : null;
+            (window.empDailyTasks || []).forEach(t => { if (t && t._arcEdit && mon(t)) out.push(mon(t)); });
+            Object.keys(A.tombstones.emp).forEach(id => { const m = mon(A.tombstones.emp[id]); if (m) out.push(m); });
+        }
+        if (hash !== '#/performance' && hash !== '#/sop') {
+            // 首頁、個人頁、週報、圖片週報都用「目前看的這一週」；前後各多一天（夜班、進貨日會落在前一天或後一天）
+            const c = window.getCycleDays(window.currentWeekOffset || 0);
+            out.push(...window.archiveMonthsBetween(window.shiftDayId(c[0].id, -1), window.shiftDayId(c[6].id, 1)));
+        }
+        return Array.from(new Set(out));
+    };
+    // 會議記錄用：會議日期前 14 天到後 1 天
+    window.archiveMeetingMonths = function() {
+        const raw = document.getElementById('mm-date') ? document.getElementById('mm-date').value : '';
+        const d = raw ? new Date(raw) : new Date();
+        if (isNaN(d)) return [];
+        const lo = new Date(d); lo.setDate(lo.getDate() - 14);
+        const hi = new Date(d); hi.setDate(hi.getDate() + 1);
+        return window.archiveMonthsBetween(window.archiveDateStr(lo), window.archiveDateStr(hi));
+    };
+    window.archiveBanner = function(text, kind) {
+        let el = document.getElementById('archive-loading-banner');
+        if (!text) { if (el) el.remove(); return; }
+        if (!el) { el = document.createElement('div'); el.id = 'archive-loading-banner'; document.body.appendChild(el); }
+        el.className = 'fixed top-2 left-1/2 -translate-x-1/2 z-[9999] px-4 py-2 rounded-full shadow-lg text-sm font-bold ' + (kind === 'error' ? 'bg-red-600 text-white' : 'bg-slate-800 text-white');
+        el.textContent = text;
+    };
+    // 讀取需要的舊月份，讀完執行 after；回傳 true＝成功、false＝失敗
+    window.archiveLoadAndRerender = function(need, after) {
+        const label = need.map(m => `${m.slice(0, 4)}/${m.slice(5)}`).join('、');
+        window.archiveBanner(`📦 正在讀取 ${label} 的舊資料…`);
+        return window.archiveEnsureMonths(need).then(() => { window.archiveBanner(null); if (after) after(); return true; })
+            .catch(e => {
+                console.error('[封存] 舊資料讀取失敗：', e);
+                window.archiveBanner('⚠️ 舊資料讀取失敗，請稍後重新整理再試', 'error');
+                setTimeout(() => window.archiveBanner(null), 8000);
+                return false;
+            });
+    };
+    // 換頁、換週時：需要的舊月份還沒讀就先讀，讀完自動補空白格、重畫
+    (function() {
+        const orig = window.routeDispatcher;
+        window.routeDispatcher = function() {
+            try {
+                const A = window.__arc, hash = window.location.hash || '';
+                // 網頁開著好幾天時，別台電腦可能已經做過新的封存：超過 10 分鐘就在背景重讀一次封存目錄
+                if (A.meta.loaded && Date.now() - A.meta.loadedAt > 10 * 60 * 1000) window.archiveRefreshMeta();
+                // 直接開「單筆紀錄」網址、封存目錄還沒讀到：先等目錄（不然找不到這筆會跳回上一頁）
+                if (hash.startsWith('#/task/') && !A.metaSettled) {
+                    const id = decodeURIComponent(hash.slice(7)), mm = /(\d{4}-\d{2}-\d{2})_\d+$/.exec(id);
+                    const inMem = (window.deptDailyTasks || []).some(t => t && t.id === id) || (window.empDailyTasks || []).some(t => t && t.id === id);
+                    if (!inMem && mm && mm[1] < window.archiveCutoffDay(window.getTodayString())) {
+                        window.archiveBanner('📦 正在讀取舊資料…');
+                        A.metaReady.then(() => { window.archiveBanner(null); window.routeDispatcher(); });
+                        return;
+                    }
+                }
+                if (A.meta.index) {
+                    const need = window.archiveMonthsForView().filter(m => window.archiveIsArchivedMonth(m) && !A.loadedMonths[m]);
+                    if (need.length) {
+                        window.archiveLoadAndRerender(need, () => { window.initWeekData(); window.routeDispatcher(); });
+                        if (hash.startsWith('#/task/')) return;   // 單筆紀錄頁要等讀完再開，不然找不到會跳回上一頁
+                    }
+                }
+            } catch (e) { console.warn('[封存] 判斷要讀哪些舊月份時出錯（不影響畫面）：', e); }
+            return orig.apply(this, arguments);
+        };
+    })();
+    // 品質分析頁換月份時不會經過換頁流程，這裡另外接
+    (function() {
+        const orig = window.renderQualityView;
+        window.renderQualityView = function() {
+            try {
+                const q = window.qualityState || {}, m = `${q.year}-${String(q.month).padStart(2, '0')}`;
+                if (window.archiveIsArchivedMonth(m) && !window.__arc.loadedMonths[m]) {
+                    window.archiveLoadAndRerender([m], () => { if ((window.location.hash || '') === '#/quality') orig(); });
+                }
+            } catch (e) { console.warn('[封存] 品質分析頁讀舊月份時出錯：', e); }
+            return orig.apply(this, arguments);
+        };
+    })();
+    // 週報、圖片週報、會議記錄：先確定要用到的舊月份讀進來了再做
+    window.archiveWithMonths = function(months, fn) {
+        let need = [];
+        try { need = Array.from(new Set(months)).filter(m => window.archiveIsArchivedMonth(m) && !window.__arc.loadedMonths[m]); } catch (e) {}
+        if (!need.length) return fn();
+        return window.archiveLoadAndRerender(need, null).then(ok => {
+            if (!ok) alert('⚠️ 已封存的舊月份資料讀取失敗（可能是網路不穩），這次的內容會缺少那幾個月的紀錄。');
+            return fn();
+        });
+    };
+    ['generatePersonalWeeklyReport', 'generateDeptWeeklyReport', 'renderPersonalInfographic', 'renderDeptInfographic',
+     'generateMeetingMinutesWithAI', 'generateMeetingMinutesTraditional', 'previewMeetingDataSources'].forEach(name => {
+        const orig = window[name];
+        if (typeof orig !== 'function') return;
+        const meeting = /Meeting/.test(name);
+        window[name] = function() {
+            const self = this, args = arguments;
+            let months = [];
+            try { months = window.archiveMonthsForView().concat(meeting ? window.archiveMeetingMonths() : []); } catch (e) {}
+            return window.archiveWithMonths(months, () => orig.apply(self, args));
+        };
+    });
+
+    // ---- 搬移（每月自動）----
+    // 存檔排隊：封存進行中時，新的存檔等封存做完再送；封存開始前，等手上正在送的存檔做完
+    (function() {
+        const orig = window.cloudPushKeys;
+        window.cloudPushKeys = async function() {
+            const A = window.__arc;
+            while (A.running) { try { await A.running; } catch (e) {} }
+            A.pushing++;
+            try { return await orig.apply(this, arguments); }
+            finally { A.pushing--; if (A.pushing === 0) A.pushIdleWaiters.splice(0).forEach(r => r()); }
+        };
+    })();
+    window.archiveWaitPushIdle = function() {
+        const A = window.__arc;
+        if (!A.pushing) return Promise.resolve();
+        return new Promise(r => A.pushIdleWaiters.push(r));
+    };
+    // 依「雲端上的內容」（本機記著的最後一次同步結果）判斷哪些文件有舊月份要搬
+    window.archiveTargets = function(cutoff) {
+        const old = arr => Array.isArray(arr) && arr.some(t => t && t.dayId && String(t.dayId) < cutoff);
+        const cache = window.__empShardCache || {};
+        const targets = Object.keys(cache).filter(id => window.isEmpShardId(id) && old(cache[id]))
+            .map(id => ({ kind: 'emp', docId: id, empId: id.slice(window.EMP_SHARD_PREFIX.length) }));
+        let dept = null;
+        try { dept = JSON.parse(localStorage.getItem('office_dept_tasks') || '[]'); if (typeof dept === 'string') dept = JSON.parse(dept); } catch (e) { dept = null; }
+        if (old(dept)) targets.push({ kind: 'dept', docId: 'office_dept_tasks', empId: null });
+        return targets;
+    };
+    window.archiveHasWork = function() {
+        const today = window.archiveSafeToday();
+        return !!today && window.archiveTargets(window.archiveCutoffDay(today)).length > 0;
+    };
+    // 一份線上文件（某人的分片或課別）：在同一個交易裡寫進各月封存、從線上移除、更新封存目錄
+    window.archiveMoveDoc = async function(tg, cutoff, version) {
+        const fv = firebase.firestore.FieldValue;
+        const liveRef = window.cloudCollectionRef.doc(tg.docId);
+        const idxRef = window.archiveCol('meta').doc('index');
+        const bytes = s => (typeof TextEncoder !== 'undefined' ? new TextEncoder().encode(s).length : s.length * 3);
+        return window.cloudDb.runTransaction(async tx => {
+            const liveSnap = await tx.get(liveRef);
+            if (!liveSnap.exists) return null;
+            let live = liveSnap.data().value;
+            if (typeof live === 'string') { try { live = JSON.parse(live); } catch (e) { return null; } }
+            if (!Array.isArray(live)) return null;
+            const months = Array.from(new Set(live.filter(r => r && r.dayId && String(r.dayId) < cutoff).map(r => String(r.dayId).slice(0, 7)))).sort();
+            if (!months.length) return null;
+            const refs = months.map(m => window.archiveCol('months').doc(window.archiveDocId(tg.kind, tg.empId, m)));
+            const snaps = [];
+            for (const r of refs) snaps.push(await tx.get(r));
+            const idxSnap = await tx.get(idxRef);
+            const existing = {};
+            snaps.forEach((s, i) => { existing[months[i]] = (s.exists && Array.isArray(s.data().value)) ? s.data().value : []; });
+            const plan = window.archivePlan(live, existing, cutoff);
+            // 自我檢查：筆數要對得上、有內容的每一筆都要出現在封存裡、線上不能再留舊月份
+            const st = plan.stat;
+            if (st.kept + st.moved + st.dropped + st.deleted !== live.length) throw new Error('筆數對不上，已放棄這次搬移');
+            const inArc = new Set(); Object.keys(plan.months).forEach(m => plan.months[m].forEach(r => inArc.add(r.id)));
+            const goneIds = [], delIds = [];
+            live.forEach(r => {
+                if (!r || !r.dayId || !(String(r.dayId) < cutoff)) return;
+                goneIds.push(r.id);
+                if (!window.archiveHasContent(r) && r._arcEdit) delIds.push(r.id);   // 刪除記號（或刪除）：這次已處理
+                if (window.archiveHasContent(r) && !inArc.has(r.id)) throw new Error('有內容的紀錄沒有進封存（' + r.id + '），已放棄這次搬移');
+            });
+            if (plan.keep.some(r => r && r.dayId && String(r.dayId) < cutoff)) throw new Error('線上還留有舊月份，已放棄這次搬移');
+            months.forEach((m, i) => {
+                const size = bytes(JSON.stringify(plan.months[m]));
+                if (size > 900000) throw new Error(`${tg.docId} ${m} 封存內容太大（${size} bytes），已放棄這次搬移`);
+                tx.set(refs[i], { kind: tg.kind, empId: tg.empId || null, month: m, value: plan.months[m], _n: plan.months[m].length, _updatedAt: fv.serverTimestamp() });
+            });
+            tx.set(liveRef, { value: plan.keep, _v: version, _updatedAt: fv.serverTimestamp(), _archivedBefore: cutoff }, { merge: true });
+            const idx = idxSnap.exists ? idxSnap.data() : {};
+            const ms = Object.assign({}, idx.months || {});
+            months.forEach(m => {
+                const e = Object.assign({}, ms[m] || {});
+                if (tg.kind === 'dept') e.dept = window.archiveStats(plan.months[m]);
+                else { e.emp = Object.assign({}, e.emp || {}); e.emp[tg.empId] = window.archiveStats(plan.months[m]); }
+                ms[m] = e;
+            });
+            tx.set(idxRef, { months: ms, _updatedAt: fv.serverTimestamp() }, { merge: true });
+            return { plan, goneIds, delIds };
+        });
+    };
+    // 雲端搬完之後，本機記憶體跟著調整（不重新下載，搬移那幾秒內本機剛改的內容也不會被蓋掉）
+    window.archiveApplyLocal = function(tg, plan, goneIds, version, delIds) {
+        const A = window.__arc, kind = tg.kind, key = kind === 'dept' ? 'deptDailyTasks' : 'empDailyTasks';
+        const gone = new Set(goneIds);
+        // 雲端上那筆刪除記號已經處理掉了：本機的也拿掉（雲端上還沒有的，就留著等下次）
+        (delIds || []).forEach(id => {
+            const tb = A.tombstones[kind][id];
+            if (tb && (kind === 'dept' || window.getEmpShardId(tb.empId) === tg.docId)) delete A.tombstones[kind][id];
+        });
+        const arcById = new Map(); Object.keys(plan.months).forEach(m => plan.months[m].forEach(r => arcById.set(r.id, r)));
+        const next = [];
+        (window[key] || []).forEach(t => {
+            const mine = t && gone.has(t.id) && (kind === 'dept' || window.getEmpShardId(t.empId) === tg.docId);
+            if (!mine || A.set.has(t)) { next.push(t); return; }
+            const arcRec = arcById.get(t.id);
+            if (arcRec) {
+                if (window.archiveCanon(t) === window.archiveCanon(arcRec)) {
+                    // 跟雲端封存的內容一樣：改當「已讀進來的封存紀錄」，畫面照常顯示，但不再寫回線上
+                    if (t._arcEdit) delete t._arcEdit;
+                    A.store[kind][t.id] = t; A.snap[kind + '|' + t.id] = JSON.stringify(t); A.set.add(t);
+                    next.push(t); return;
+                }
+                if (!window.archiveHasContent(t) && !t._arcEdit) {
+                    // 系統自動產生的空白格（例如還沒更新的舊版網頁翻舊週產生的）剛好跟封存紀錄同一格：
+                    // 這不是刪除，畫面換成封存裡的內容（絕對不能標成刪除，否則下次封存會把封存那筆刪掉）
+                    A.store[kind][arcRec.id] = arcRec; A.snap[kind + '|' + arcRec.id] = JSON.stringify(arcRec); A.set.add(arcRec);
+                    next.push(arcRec); return;
+                }
+                t._arcEdit = 1;   // 搬的這幾秒內剛好被修改（或刪除）：先留在線上，下次封存再搬
+                next.push(t); return;
+            }
+            // 雲端已丟掉（空白格）或刪除：本機也是空白就拿掉；本機剛好填了內容就留在線上
+            if (window.archiveHasContent(t)) { t._arcEdit = 1; next.push(t); }
+        });
+        window[key] = next;
+        window.cloudKeyVersions[tg.docId] = version;
+        if (kind === 'emp') {
+            window.__empShardCache = window.__empShardCache || {};
+            window.__empShardCache[tg.docId] = plan.keep;
+            window.__lastShardJson = window.__lastShardJson || {};
+            window.__lastShardJson[tg.docId] = JSON.stringify(plan.keep);
+        }
+        try {
+            if (kind === 'dept') localStorage.setItem('office_dept_tasks', JSON.stringify(window.archiveLiveOnly(window.deptDailyTasks, 'dept')));
+            else localStorage.setItem(window.EMP_TASKS_KEY, JSON.stringify(window.archiveLiveOnly(window.empDailyTasks, 'emp')));
+        } catch (e) { console.warn('[封存] 本機儲存更新失敗（下次存檔會再寫）：', e); }
+    };
+    window.archiveRun = async function(reason) {
+        const A = window.__arc;
+        if (A.running) return A.running;
+        let release;
+        A.running = new Promise(r => { release = r; });
+        const result = { ok: false, reason: '', cutoff: null, shards: 0, moved: 0, dropped: 0, deleted: 0, failed: [] };
+        const DENY_KEY = 'office_archive_denied_until';
+        try {
+            const cfg = A.meta.config || {};
+            if (!cfg.enabled) { result.reason = 'disabled'; return result; }
+            if (!window.cloudReady || !window.cloudSyncHealthy) { result.reason = 'not-synced'; return result; }
+            if (Date.now() < (parseInt(localStorage.getItem(DENY_KEY) || '0', 10) || 0)) { result.reason = 'denied-recently'; return result; }
+            const today = window.archiveSafeToday();
+            if (!today) { result.reason = 'no-server-time'; return result; }
+            const cutoff = result.cutoff = window.archiveCutoffDay(today);
+            await window.archiveWaitPushIdle();
+            const targets = window.archiveTargets(cutoff);
+            if (!targets.length) { result.ok = true; result.reason = 'nothing'; return result; }
+            const denied = e => !!(e && (e.code === 'permission-denied' || /permission/i.test(String(e.message || ''))));
+            // 先確認封存區寫得進去（沒有權限就整個不做，也不浪費一次備份）
+            try {
+                await window.archiveCol('meta').doc('index').set({ _lastRunAt: firebase.firestore.FieldValue.serverTimestamp(), _lastRunCutoff: cutoff }, { merge: true });
+            } catch (e) {
+                if (denied(e)) localStorage.setItem(DENY_KEY, String(Date.now() + 24 * 3600 * 1000));
+                console.error('[封存] 封存區無法寫入（可能是雲端權限或網路），這次不搬：', e);
+                result.reason = denied(e) ? 'denied' : 'probe-failed'; return result;
+            }
+            try { await window.cloudSaveBackupSnapshot(null, true); } catch (e) { console.warn('[封存] 搬移前備份失敗：', e); }
+            const version = 'v_' + Date.now() + '_archive';
+            A.ownVersions[version] = true;
+            for (const tg of targets) {
+                try {
+                    const out = await window.archiveMoveDoc(tg, cutoff, version);
+                    if (!out) continue;
+                    window.archiveApplyLocal(tg, out.plan, out.goneIds, version, out.delIds);
+                    result.shards++; result.moved += out.plan.stat.moved; result.dropped += out.plan.stat.dropped; result.deleted += out.plan.stat.deleted;
+                } catch (e) {
+                    console.error(`[封存] ${tg.docId} 搬移失敗（這份資料完全沒動，下次開機會再試）：`, e);
+                    result.failed.push(tg.docId);
+                    if (denied(e)) { localStorage.setItem(DENY_KEY, String(Date.now() + 24 * 3600 * 1000)); break; }
+                }
+            }
+            await window.archiveLoadMeta();
+            result.ok = result.failed.length === 0;
+            result.reason = reason || '';
+            console.log(`[封存] ${cutoff} 以前的紀錄：搬進封存 ${result.moved} 筆、清掉空白格 ${result.dropped} 筆、刪除 ${result.deleted} 筆（${result.shards} 份文件${result.failed.length ? `，失敗 ${result.failed.length} 份` : ''}）。`);
+            return result;
+        } catch (e) {
+            console.error('[封存] 封存作業發生錯誤（資料不受影響）：', e);
+            result.reason = 'error'; return result;
+        } finally {
+            A.lastRun = result;
+            A.running = null; release(result);
+            if (result.shards > 0) { try { window.routeDispatcher(); } catch (e) {} }
+        }
+    };
+    // 開機後：等雲端同步好 → 讀封存目錄 → 有需要就搬
+    window.archiveBoot = async function() {
+        const A = window.__arc;
+        const settle = () => { if (!A.metaSettled) { A.metaSettled = true; A._metaReadyResolve(); } };
+        try {
+            if (!window.cloudReady) return;
+            for (let i = 0; i < 120 && !window.cloudSyncHealthy; i++) await new Promise(r => setTimeout(r, 1000));
+            if (!window.cloudSyncHealthy) return;
+            const ok = await window.archiveLoadMeta();
+            settle();
+            if (!ok) return;
+            if (A.meta.index) window.routeDispatcher();   // 有封存目錄了：畫面上需要的舊月份會自動去讀
+            const cfg = A.meta.config;
+            if (cfg && cfg.enabled && window.archiveHasWork()) {
+                const wait = typeof window.__ARCHIVE_DELAY_MS === 'number' ? window.__ARCHIVE_DELAY_MS : 3000 + Math.floor(Math.random() * 5000);
+                await new Promise(r => setTimeout(r, wait));   // 錯開同時開機的電腦
+                await window.archiveRun('boot');
+            }
+        } catch (e) { console.error('[封存] 開機封存流程發生錯誤（不影響一般使用）：', e); }
+        finally { settle(); A.bootDone = true; }
+    };
+
     window.addEventListener('hashchange', window.routeDispatcher);
     window.addEventListener('DOMContentLoaded', async () => {
         window.initAppLoginGate();
@@ -7245,6 +7891,7 @@ window.DocxGen = (function () {
         window.routeDispatcher();
         window.__appBooted = true;   // 讓背景晚到的雲端下載知道：畫面已經用舊資料開機了，要先重新載入才能解除封鎖
         if (window.cloudReady) window.startCloudListener();
+        if (window.cloudReady) window.archiveBoot();   // 【封存】讀封存目錄；雲端開關打開時，自動把舊月份搬進封存
         window.initWeekSwipeGesture();
         window.initShiftHandoverSwipe();
     });
